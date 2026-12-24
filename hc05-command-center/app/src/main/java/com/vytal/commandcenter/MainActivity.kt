@@ -32,6 +32,7 @@ import kotlin.concurrent.thread
 class MainActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var heartRate: TextView
+    private lateinit var heartRateSource: TextView
     private lateinit var temperature: TextView
     private lateinit var humidity: TextView
     private lateinit var lastData: TextView
@@ -40,7 +41,8 @@ class MainActivity : Activity() {
     private lateinit var connectButton: Button
     private lateinit var disconnectButton: Button
     private lateinit var alertRow: LinearLayout
-    private lateinit var userFilter: Spinner
+    private lateinit var userFilter: TextView
+    private lateinit var demoPulseButton: Button
     private var selectedStationUser = "ALL"
     private val receivedUsers = linkedSetOf<String>()
     private var role = "FF1"
@@ -48,12 +50,27 @@ class MainActivity : Activity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var lastValidPulseAt = 0L
     private var pulseWasValid = false
+    private var demoPulseActive = false
+    private var demoPulseIndex = 0
+    private val demoPulseValues = intArrayOf(72, 73, 74, 75, 74, 73)
+    private val demoPulseRunnable = object : Runnable {
+        override fun run() {
+            if (!demoPulseActive) return
+            heartRate.text = demoPulseValues[demoPulseIndex % demoPulseValues.size].toString()
+            demoPulseIndex++
+            heartRateSource.text = "SIMULATED • DEMO ONLY"
+            mainHandler.postDelayed(this, 900L)
+        }
+    }
     private val pulseStaleCheck = object : Runnable {
         override fun run() {
             if (role != "STATION" && pulseWasValid && System.currentTimeMillis() - lastValidPulseAt > 6000L) {
-                heartRate.text = "NO SIGNAL"
-                log.text = "PULSE SENSOR • no valid beat for 6 seconds • check sensor contact"
                 pulseWasValid = false
+                if (!demoPulseActive) {
+                    heartRate.text = "NO SIGNAL"
+                    heartRateSource.text = "SENSOR DATA STALE"
+                }
+                log.text = "PULSE SENSOR • no valid beat for 6 seconds • check sensor contact"
             }
             mainHandler.postDelayed(this, 1000L)
         }
@@ -77,12 +94,12 @@ class MainActivity : Activity() {
     @Volatile private var stationSocket: DatagramSocket? = null
     @Volatile private var nodeRunning = false
     @Volatile private var nodeSocket: DatagramSocket? = null
-    private val bg = Color.rgb(7, 13, 27)
-    private val panel = Color.rgb(17, 27, 48)
-    private val muted = Color.rgb(151, 168, 194)
-    private val cyan = Color.rgb(48, 205, 220)
-    private val green = Color.rgb(64, 210, 145)
-    private val amber = Color.rgb(255, 184, 77)
+    private val bg = Color.rgb(8, 10, 12)
+    private val panel = Color.rgb(22, 25, 29)
+    private val muted = Color.rgb(148, 156, 166)
+    private val cyan = Color.rgb(130, 211, 199)
+    private val green = Color.rgb(112, 211, 162)
+    private val amber = Color.rgb(242, 190, 111)
 
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -101,7 +118,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+        requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         window.statusBarColor = bg
         window.navigationBarColor = bg
         role = getSharedPreferences("vytal", MODE_PRIVATE).getString("role", "FF1") ?: "FF1"
@@ -143,121 +160,262 @@ class MainActivity : Activity() {
         return Pair(card, value)
     }
 
-    private fun buildUi() {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(12), dp(10), dp(12), dp(10)); setBackgroundColor(bg)
-        }
-        val sidebar = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = rounded(panel, 20)
-            setPadding(dp(14), dp(12), dp(14), dp(12))
-        }
-        sidebar.layoutParams = LinearLayout.LayoutParams(dp(230), -1).apply { marginEnd = dp(12) }
-        sidebar.addView(text("VYTAL", 25f, cyan, true))
-        sidebar.addView(text("FIREFIGHTER SYSTEM", 10f, muted, true))
-        sidebar.addView(View(this).apply { setBackgroundColor(Color.rgb(43, 59, 86)) },
-            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(10); bottomMargin = dp(8) })
-        sidebar.addView(text("DEVICE ROLE", 10f, muted, true))
-        val roleOptions = (1..10).map { "FF$it" } + "STATION"
-        val roleSelector = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, roleOptions)
-            setSelection(roleOptions.indexOf(role).coerceAtLeast(0))
-        }
-        roleSelector.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                val selected = parent?.getItemAtPosition(position)?.toString() ?: "FF1"
-                if (selected != role) {
-                    stopBluetooth(); role = selected
-                    getSharedPreferences("vytal", MODE_PRIVATE).edit().putString("role", role).apply()
-                    applyRole()
-                }
-            }
-        }
-        sidebar.addView(roleSelector)
-        status = text("●  Not connected", 12f, amber, true)
-        status.setPadding(0, dp(8), 0, dp(8)); sidebar.addView(status)
-        connectButton = styledButton("CONNECT HC-05", Color.rgb(31, 119, 142)) { chooseDevice() }
-        disconnectButton = styledButton("DISCONNECT", Color.rgb(65, 78, 101)) { stopBluetooth() }
-        sidebar.addView(connectButton, LinearLayout.LayoutParams(-1, dp(42)).apply { topMargin = dp(4) })
-        sidebar.addView(disconnectButton, LinearLayout.LayoutParams(-1, dp(38)).apply { topMargin = dp(6) })
-        sidebar.addView(styledButton("TEST MODE", Color.rgb(145, 75, 38)) { showTestMode() }, LinearLayout.LayoutParams(-1, dp(38)).apply { topMargin = dp(5) })
-        sidebar.addView(styledButton("FF6–FF10 DEMO DATA", Color.rgb(73, 91, 135)) { showDemoUsers() }, LinearLayout.LayoutParams(-1, dp(38)).apply { topMargin = dp(5) })
-        sidebar.addView(styledButton("SILENCE ALARM", Color.rgb(125, 48, 57)) { silenceAlarm() }, LinearLayout.LayoutParams(-1, dp(38)).apply { topMargin = dp(5) })
-        sidebar.addView(styledButton("GPS / USER LOCATIONS", Color.rgb(42, 105, 112)) { showGps() }, LinearLayout.LayoutParams(-1, dp(38)).apply { topMargin = dp(5) })
-        sidebar.addView(styledButton("GITHUB  ↗", Color.rgb(54, 75, 112)) {
-            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://github.com/MD7parvez/vytal-mesh")))
-        }, LinearLayout.LayoutParams(-1, dp(38)).apply { topMargin = dp(6) })
-        sidebar.addView(styledButton("GITHUB REPOSITORY", Color.rgb(55, 75, 112)) {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/MD7parvez/vytal-mesh")))
-        }, LinearLayout.LayoutParams(-1, dp(38)).apply { topMargin = dp(6) })
-        sidebar.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
-        sidebar.addView(text("NETWORK  •  UDP 4210", 10f, muted, true))
-        sidebar.addView(text("Prototype only — not certified life-safety equipment.", 9f, muted))
+    private fun surfaceCard(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(panel, 22)
+        setPadding(dp(16), dp(14), dp(16), dp(14))
+    }
 
-        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(2), 0, 0, 0) }
-        content.layoutParams = LinearLayout.LayoutParams(0, -1, 1f)
-        val header = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val headerTitle = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        headerTitle.addView(text("LIVE VITALS", 20f, Color.WHITE, true))
-        headerTitle.addView(text("Bluetooth sensor link  /  Wi-Fi command-station uplink", 10f, muted))
-        header.addView(headerTitle, LinearLayout.LayoutParams(0, -2, 1f))
-        lastData = text("Waiting for $role data…", 10f, muted)
-        header.addView(lastData)
-        content.addView(header, LinearLayout.LayoutParams(-1, dp(48)))
+    private fun sectionTitle(title: String, detail: String = ""): LinearLayout {
+        val block = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        block.addView(text(title, 16f, Color.WHITE, true))
+        if (detail.isNotBlank()) block.addView(text(detail, 10f, muted))
+        return block
+    }
+
+    private fun premiumButton(
+        value: String,
+        fill: Int,
+        labelColor: Int = Color.WHITE,
+        action: () -> Unit
+    ): Button = Button(this).apply {
+        text = value
+        textSize = 12f
+        isAllCaps = false
+        setTextColor(labelColor)
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        background = rounded(fill, 14)
+        setPadding(dp(10), 0, dp(10), 0)
+        minHeight = dp(44)
+        minimumHeight = dp(44)
+        stateListAnimator = null
+        setOnClickListener { action() }
+    }
+
+    private fun addGap(parent: LinearLayout, height: Int = 12) {
+        parent.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
+    }
+
+    private fun buildUi() {
+        val root = ScrollView(this).apply {
+            setBackgroundColor(bg)
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+        }
+        val page = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(16), dp(18), dp(24))
+        }
+        root.addView(page)
+
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val brandStack = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        brandStack.addView(text("Vytal", 29f, Color.WHITE, true))
+        brandStack.addView(text("FIELD RESPONSE SYSTEM", 9f, muted, true))
+        brand.addView(brandStack, LinearLayout.LayoutParams(0, -2, 1f))
+        val prototypeTag = text("PROTOTYPE", 9f, cyan, true).apply {
+            setPadding(dp(11), dp(7), dp(11), dp(7))
+            background = rounded(Color.rgb(20, 43, 45), 20)
+        }
+        brand.addView(prototypeTag)
+        page.addView(brand)
+
+        addGap(page, 20)
+        page.addView(sectionTitle(
+            if (role == "STATION") "Command center" else "Firefighter node",
+            "Live telemetry, communications and field status"
+        ))
+
+        addGap(page, 14)
+        val deviceCard = surfaceCard()
+        val deviceHeading = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        deviceHeading.addView(text("ACTIVE DEVICE", 9f, muted, true), LinearLayout.LayoutParams(0, dp(36), 1f))
+        val roleOptions = (1..10).map { "FF" + it } + "STATION"
+        val roleButton = premiumButton(role + "  ▾", Color.rgb(39, 45, 52)) {
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Select device role")
+                .setItems(roleOptions.toTypedArray()) { _, which ->
+                    val selected = roleOptions[which]
+                    if (selected != role) {
+                        stopBluetooth()
+                        role = selected
+                        getSharedPreferences("vytal", MODE_PRIVATE).edit().putString("role", role).apply()
+                        roleButton.text = role + "  ▾"
+                        applyRole()
+                    }
+                }.show()
+        }
+        deviceHeading.addView(roleButton, LinearLayout.LayoutParams(dp(116), dp(40)))
+        deviceCard.addView(deviceHeading)
+
+        status = text("●  " + role + " • BLUETOOTH OFFLINE", 11f, amber, true).apply {
+            setPadding(dp(11), dp(8), dp(11), dp(8))
+            background = rounded(Color.rgb(47, 37, 24), 12)
+        }
+        deviceCard.addView(status, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(7) })
+
+        val connectionButtons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        connectButton = premiumButton("Connect HC-05", Color.rgb(37, 113, 104)) { chooseDevice() }
+        disconnectButton = premiumButton("Disconnect", Color.rgb(43, 48, 55)) { stopBluetooth() }
+        connectionButtons.addView(connectButton, LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(7) })
+        connectionButtons.addView(disconnectButton, LinearLayout.LayoutParams(0, dp(46), 1f))
+        deviceCard.addView(connectionButtons, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        page.addView(deviceCard)
+
+        addGap(page, 20)
+        page.addView(sectionTitle("Sensor telemetry", "Readings received from the selected firefighter node"))
+        addGap(page, 10)
 
         val metrics = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val hr = metricCard("Heart rate  •  BPM", green); heartRate = hr.second
-        val temp = metricCard("Temperature  •  °C", amber); temperature = temp.second
-        val humid = metricCard("Humidity  •  %", cyan); humidity = humid.second
+        val hr = metricCard("HEART RATE", green)
+        heartRate = hr.second
+        heartRate.textSize = 29f
+        heartRateSource = text("AWAITING SENSOR", 8f, muted, true)
+        hr.first.addView(heartRateSource)
+        val temp = metricCard("TEMPERATURE", amber)
+        temperature = temp.second
+        temperature.textSize = 25f
+        val humid = metricCard("HUMIDITY", cyan)
+        humidity = humid.second
+        humidity.textSize = 25f
+
         listOf(hr.first, temp.first, humid.first).forEachIndexed { i, card ->
-            metrics.addView(card, LinearLayout.LayoutParams(0, dp(88), 1f).apply { if (i > 0) marginStart = dp(9) })
+            metrics.addView(card, LinearLayout.LayoutParams(0, dp(112), 1f).apply {
+                if (i > 0) marginStart = dp(7)
+            })
         }
-        content.addView(metrics)
+        page.addView(metrics)
 
-        val lower = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        val actions = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = rounded(panel); setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        actions.addView(text("FIREFIGHTER ALERTS", 10f, muted, true))
-        alertRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        alertRow.addView(styledButton("SOS", Color.rgb(176, 45, 61)) { sendAlert("SOS") },
-            LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(5); topMargin = dp(5) })
-        alertRow.addView(styledButton("HELP", Color.rgb(169, 105, 35)) { sendAlert("HELP") },
-            LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(5); topMargin = dp(5) })
-        alertRow.addView(styledButton("GATHER", Color.rgb(45, 91, 166)) { sendAlert("GATHER") },
-            LinearLayout.LayoutParams(0, dp(42), 1f).apply { topMargin = dp(5) })
-        actions.addView(alertRow)
-        lower.addView(actions, LinearLayout.LayoutParams(0, -2, 1.05f).apply { marginEnd = dp(9) })
+        addGap(page, 16)
+        val actionsCard = surfaceCard()
+        actionsCard.addView(sectionTitle("Quick actions", "Local controls and diagnostics"))
+        addGap(actionsCard, 10)
 
-        val diagnostics = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL; background = rounded(panel); setPadding(dp(10), dp(8), dp(10), dp(8))
-        }
-        val diagHeader = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        diagHeader.addView(text("LIVE USERS / EVENTS", 10f, muted, true), LinearLayout.LayoutParams(0, dp(34), 1f))
-        userFilter = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("ALL USERS") + (1..10).map { "FF$it" })
-        }
-        userFilter.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
-            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
-            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
-                selectedStationUser = if (position == 0) "ALL" else "FF$position"
-                if (role == "STATION") {
-                    val detail = userStats[selectedStationUser] ?: demoUsers[selectedStationUser]
-                    log.text = if (selectedStationUser == "ALL") "Showing all firefighter telemetry." else selectedStationUser + " • " + (detail ?: "No telemetry received yet.")
-                }
+        val actionRowOne = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actionRowOne.addView(
+            premiumButton("Test mode", Color.rgb(54, 57, 64)) { showTestMode() },
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(7) }
+        )
+        demoPulseButton = premiumButton("Demo pulse", Color.rgb(44, 54, 62)) {
+            if (demoPulseActive) {
+                stopDemoPulse()
+                heartRate.text = "NO SIGNAL"
+                heartRateSource.text = "NO SENSOR READING"
+                log.text = "Demo pulse stopped. Waiting for real sensor data."
+            } else {
+                startDemoPulse()
             }
         }
-        diagHeader.addView(userFilter, LinearLayout.LayoutParams(dp(125), dp(40)))
+        actionRowOne.addView(demoPulseButton, LinearLayout.LayoutParams(0, dp(44), 1f))
+        actionsCard.addView(actionRowOne)
+
+        val actionRowTwo = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        actionRowTwo.addView(
+            premiumButton("FF6–FF10 demo data", Color.rgb(44, 54, 62)) { showDemoUsers() },
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginEnd = dp(7); topMargin = dp(7) }
+        )
+        actionRowTwo.addView(
+            premiumButton("Silence alarm", Color.rgb(67, 39, 43)) { silenceAlarm() },
+            LinearLayout.LayoutParams(0, dp(44), 1f).apply { topMargin = dp(7) }
+        )
+        actionsCard.addView(actionRowTwo)
+
+        actionsCard.addView(
+            premiumButton("Open GPS / user locations", Color.rgb(35, 69, 71)) { showGps() },
+            LinearLayout.LayoutParams(-1, dp(44)).apply { topMargin = dp(7) }
+        )
+        page.addView(actionsCard)
+
+        addGap(page, 16)
+        val alertsCard = surfaceCard()
+        alertsCard.addView(sectionTitle("Manual alerts", "Send an alert to the command station"))
+        alertRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        alertRow.addView(
+            premiumButton("SOS", Color.rgb(133, 45, 52)) { sendAlert("SOS") },
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(7); topMargin = dp(10) }
+        )
+        alertRow.addView(
+            premiumButton("HELP", Color.rgb(109, 77, 36)) { sendAlert("HELP") },
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(7); topMargin = dp(10) }
+        )
+        alertRow.addView(
+            premiumButton("GATHER", Color.rgb(48, 69, 105)) { sendAlert("GATHER") },
+            LinearLayout.LayoutParams(0, dp(48), 1f).apply { topMargin = dp(10) }
+        )
+        alertsCard.addView(alertRow)
+        page.addView(alertsCard)
+
+        addGap(page, 16)
+        val diagnostics = surfaceCard()
+        val diagHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        diagHeader.addView(sectionTitle("Live activity", "Device events and network diagnostics"), LinearLayout.LayoutParams(0, -2, 1f))
+        userFilter = text("ALL USERS  ▾", 9f, cyan, true).apply {
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = rounded(Color.rgb(29, 42, 43), 12)
+            setOnClickListener {
+                val options = arrayOf("All users") + (1..10).map { "FF" + it }
+                val current = if (selectedStationUser == "ALL") 0 else selectedStationUser.removePrefix("FF").toIntOrNull() ?: 0
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Filter station activity")
+                    .setSingleChoiceItems(options, current) { dialog, which ->
+                        selectedStationUser = if (which == 0) "ALL" else "FF" + which
+                        text = if (which == 0) "ALL USERS  ▾" else "FF" + which + "  ▾"
+                        val detail = userStats[selectedStationUser] ?: demoUsers[selectedStationUser]
+                        log.text = if (selectedStationUser == "ALL") {
+                            "Showing all firefighter telemetry."
+                        } else {
+                            selectedStationUser + " • " + (detail ?: "No telemetry received yet.")
+                        }
+                        dialog.dismiss()
+                    }.show()
+            }
+        }
+        diagHeader.addView(userFilter)
         diagnostics.addView(diagHeader)
-        log = text("Choose a role to begin.", 11f, Color.WHITE); diagnostics.addView(log)
-        raw = text("", 11f, green).apply { setPadding(dp(5), dp(5), dp(5), dp(5)) }
-        val scroll = ScrollView(this).apply { isFillViewport = true; addView(raw) }
-        diagnostics.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        lower.addView(diagnostics, LinearLayout.LayoutParams(0, -1, 1f))
-        content.addView(lower, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(10) })
-        root.addView(sidebar); root.addView(content); setContentView(root)
+
+        lastData = text("No packet received yet", 10f, muted).apply {
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        diagnostics.addView(lastData)
+        log = text("Choose a role to begin.", 12f, Color.WHITE).apply {
+            setPadding(0, dp(5), 0, dp(8))
+        }
+        diagnostics.addView(log)
+
+        raw = text("", 10f, green).apply {
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+            background = rounded(Color.rgb(10, 14, 17), 13)
+        }
+        val rawScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = true
+            addView(raw)
+        }
+        diagnostics.addView(rawScroll, LinearLayout.LayoutParams(-1, dp(170)))
+        page.addView(diagnostics)
+
+        addGap(page, 14)
+        page.addView(text(
+            "VYTAL  •  SOFTWARE PROTOTYPE  •  NOT CERTIFIED LIFE-SAFETY EQUIPMENT",
+            8f,
+            muted,
+            true
+        ))
+        setContentView(root)
     }
 
     private fun ensurePermissions() {
@@ -276,19 +434,22 @@ class MainActivity : Activity() {
             val rh = p[4].toFloatOrNull()
             val validPulse = bpm != null && bpm in 35..220
             if (validPulse) {
+                stopDemoPulse()
                 heartRate.text = bpm.toString()
+                heartRateSource.text = "LIVE SENSOR • REAL DATA"
                 lastValidPulseAt = System.currentTimeMillis()
                 pulseWasValid = true
-            } else {
+            } else if (!demoPulseActive) {
                 heartRate.text = "NO SIGNAL"
+                heartRateSource.text = "NO VALID PULSE READING"
                 pulseWasValid = false
             }
             temperature.text = if (temp != null && temp in -20f..100f) "%.1f".format(temp) else "—"
             humidity.text = if (rh != null && rh in 0f..100f) "%.0f".format(rh) else "—"
             userStats[expectedRole] = "HR " + (if (validPulse) bpm.toString() else "NO SIGNAL") + " • " + (temp?.toString() ?: "—") + "°C • " + (rh?.toString() ?: "—") + "% RH"
             val alerts = mutableListOf<String>()
-            if (bpm != null && bpm > 130) alerts.add("HIGH HEART RATE")
-            if (bpm != null && bpm in 1..45) alerts.add("LOW HEART RATE")
+            if (bpm != null && validPulse && bpm > 130) alerts.add("HIGH HEART RATE")
+            if (bpm != null && validPulse && bpm in 1..45) alerts.add("LOW HEART RATE")
             if (temp != null && temp > 40f) alerts.add("HIGH AMBIENT TEMPERATURE")
             if (temp != null && temp < 5f) alerts.add("LOW AMBIENT TEMPERATURE")
             if (rh != null && rh > 85f) alerts.add("HIGH HUMIDITY")
@@ -310,6 +471,23 @@ class MainActivity : Activity() {
         } catch (_: Exception) { log.text = "ALERT ACTIVE • audio unavailable" }
     }
 
+    private fun startDemoPulse() {
+        demoPulseActive = true
+        demoPulseIndex = 0
+        pulseWasValid = false
+        mainHandler.removeCallbacks(demoPulseRunnable)
+        heartRateSource.text = "SIMULATED • DEMO ONLY"
+        if (::demoPulseButton.isInitialized) demoPulseButton.text = "Stop demo pulse"
+        log.text = "DEMO PULSE ACTIVE • synthetic preview only • not transmitted or used for alerts"
+        mainHandler.post(demoPulseRunnable)
+    }
+
+    private fun stopDemoPulse() {
+        demoPulseActive = false
+        mainHandler.removeCallbacks(demoPulseRunnable)
+        if (::demoPulseButton.isInitialized) demoPulseButton.text = "Demo pulse"
+    }
+
     private fun silenceAlarm() {
         try { alarmTone?.stopTone(); alarmTone?.release() } catch (_: Exception) {}
         alarmTone = null
@@ -320,8 +498,8 @@ class MainActivity : Activity() {
         val choices = arrayOf("High heart rate • 160 BPM", "Low heart rate • 35 BPM", "High temperature • 45°C", "Low temperature • 2°C", "High humidity • 95%", "Low humidity • 10%", "Silence alarm")
         AlertDialog.Builder(this).setTitle("TEST MODE • SIMULATED VALUES").setItems(choices) { _, which ->
             when (which) {
-                0 -> { heartRate.text = "160"; log.text = "TEST ALERT: HIGH HEART RATE"; startAlarm() }
-                1 -> { heartRate.text = "35"; log.text = "TEST ALERT: LOW HEART RATE"; startAlarm() }
+                0 -> { stopDemoPulse(); heartRate.text = "160"; heartRateSource.text = "TEST • SIMULATED"; log.text = "TEST ALERT: HIGH HEART RATE"; startAlarm() }
+                1 -> { stopDemoPulse(); heartRate.text = "35"; heartRateSource.text = "TEST • SIMULATED"; log.text = "TEST ALERT: LOW HEART RATE"; startAlarm() }
                 2 -> { temperature.text = "45.0"; log.text = "TEST ALERT: HIGH AMBIENT TEMPERATURE"; startAlarm() }
                 3 -> { temperature.text = "2.0"; log.text = "TEST ALERT: LOW AMBIENT TEMPERATURE"; startAlarm() }
                 4 -> { humidity.text = "95"; log.text = "TEST ALERT: HIGH HUMIDITY"; startAlarm() }
@@ -601,6 +779,7 @@ class MainActivity : Activity() {
         stopNodeReceiver()
         stopContinuousLocationSharing()
         mainHandler.removeCallbacks(pulseStaleCheck)
+        stopDemoPulse()
         try { unregisterReceiver(receiver) } catch (_: Exception) {}
         super.onDestroy()
     }
