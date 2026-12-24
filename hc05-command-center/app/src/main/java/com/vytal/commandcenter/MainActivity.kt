@@ -237,7 +237,8 @@ class MainActivity : Activity() {
         }
         deviceHeading.addView(text("ACTIVE DEVICE", 9f, muted, true), LinearLayout.LayoutParams(0, dp(36), 1f))
         val roleOptions = (1..10).map { "FF" + it } + "STATION"
-        val roleButton = premiumButton(role + "  ▾", Color.rgb(39, 45, 52)) {
+        val roleButton = premiumButton(role + "  ▾", Color.rgb(39, 45, 52)) { }
+        roleButton.setOnClickListener {
             AlertDialog.Builder(this@MainActivity)
                 .setTitle("Select device role")
                 .setItems(roleOptions.toTypedArray()) { _, which ->
@@ -372,7 +373,7 @@ class MainActivity : Activity() {
                     .setTitle("Filter station activity")
                     .setSingleChoiceItems(options, current) { dialog, which ->
                         selectedStationUser = if (which == 0) "ALL" else "FF" + which
-                        text = if (which == 0) "ALL USERS  ▾" else "FF" + which + "  ▾"
+                        userFilter.text = if (which == 0) "ALL USERS  ▾" else "FF" + which + "  ▾"
                         val detail = userStats[selectedStationUser] ?: demoUsers[selectedStationUser]
                         log.text = if (selectedStationUser == "ALL") {
                             "Showing all firefighter telemetry."
